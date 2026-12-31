@@ -22,7 +22,9 @@ import datetime as dt
 import html
 import json
 import os
+import re
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -309,12 +311,76 @@ def build_x_drafts(ctx: dict[str, Any], highlights: list[tuple[float, str, str]]
     return {"zh_main": zh_main, "zh_reply": zh_reply, "en_main": en_main, "en_reply": en_reply}
 
 
+class TelegramApiError(RuntimeError):
+    """Sanitized Telegram Bot API error (never contains bot token or request URL)."""
+
+
+def clean_tg_token(raw: str) -> str:
+    val = raw.strip().strip("'\"")
+    if val.upper().startswith("TG_BOT_TOKEN="):
+        val = val.split("=", 1)[1].strip().strip("'\"")
+    if re.match(r"^bot(?=\d)", val):
+        val = val[3:]
+    return val.strip()
+
+
+def clean_tg_chat_id(raw: str) -> str:
+    val = raw.strip().strip("'\"")
+    if val.upper().startswith("TG_CHAT_ID="):
+        val = val.split("=", 1)[1].strip().strip("'\"")
+    if val:
+        first = val.split()[0].strip("'\"")
+        if re.match(r"^(-?\d+|@[A-Za-z0-9_]+)$", first):
+            return first
+    return val.strip()
+
+
+def _tg_error_hint(status: int, description: str) -> str:
+    desc_l = description.lower()
+    if status in (401, 404):
+        return "Hint: TG_BOT_TOKEN appears invalid, revoked, or malformed. Re-check @BotFather and GitHub Secret TG_BOT_TOKEN."
+    if status == 403:
+        return "Hint: Send /start to the bot first, ensure the bot is not blocked, and verify admin rights if posting to a channel."
+    if status == 400 and "chat not found" in desc_l:
+        return "Hint: TG_CHAT_ID is wrong or you have not sent /start to the bot yet."
+    if status == 400 and "can't parse entities" in desc_l:
+        return "Hint: HTML tag formatting error in the generated Telegram message."
+    return ""
+
+
 def tg_api_call(token: str, method: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
     url = f"https://api.telegram.org/bot{token}/{method}"
-    data = urllib.parse.urlencode(payload).encode("utf-8") if payload else None
-    req = urllib.request.Request(url, data=data, method="POST" if data else "GET")
-    with urllib.request.urlopen(req, timeout=15) as r:
-        return json.loads(r.read().decode("utf-8"))
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+    else:
+        req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raw_body = exc.read().decode("utf-8", errors="replace")
+        err_code = exc.code
+        desc = exc.reason or "HTTP error"
+        try:
+            body_json = json.loads(raw_body)
+            if isinstance(body_json, dict):
+                err_code = body_json.get("error_code", exc.code)
+                desc = str(body_json.get("description") or desc)
+        except ValueError:
+            pass
+        hint = _tg_error_hint(exc.code, desc)
+        msg = f"Telegram API {method} failed (HTTP {exc.code}, error_code={err_code}): {desc}"
+        if hint:
+            msg = f"{msg} | {hint}"
+        raise TelegramApiError(msg) from None
+    except urllib.error.URLError as exc:
+        raise TelegramApiError(f"Telegram API {method} network error: {exc.reason}") from None
 
 
 def main() -> int:
@@ -324,11 +390,15 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.get_chat_id:
-        token = os.environ.get("TG_BOT_TOKEN", "").strip()
+        token = clean_tg_token(os.environ.get("TG_BOT_TOKEN", ""))
         if not token:
             print("ERROR: TG_BOT_TOKEN env var is required.", file=sys.stderr)
             return 1
-        res = tg_api_call(token, "getUpdates")
+        try:
+            res = tg_api_call(token, "getUpdates")
+        except TelegramApiError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
         seen = {}
         for upd in res.get("result") or []:
             msg = upd.get("message") or upd.get("channel_post") or {}
@@ -362,33 +432,43 @@ def main() -> int:
     print(f"[OK] Wrote preview to {OUT_MD}")
 
     if args.send_tg:
-        token = os.environ.get("TG_BOT_TOKEN", "").strip()
-        chat_id = os.environ.get("TG_CHAT_ID", "").strip()
+        token = clean_tg_token(os.environ.get("TG_BOT_TOKEN", ""))
+        chat_id = clean_tg_chat_id(os.environ.get("TG_CHAT_ID", ""))
         if not token or not chat_id:
             print("ERROR: Both TG_BOT_TOKEN and TG_CHAT_ID env vars are required for --send-tg.", file=sys.stderr)
             return 1
+        if ":" in chat_id:
+            print("ERROR: TG_CHAT_ID contains ':' — it looks like TG_BOT_TOKEN was pasted into TG_CHAT_ID.", file=sys.stderr)
+            return 1
+        if token.lstrip("-").isdigit() or ":" not in token:
+            print("ERROR: TG_BOT_TOKEN format invalid (expected '<digits>:<secret>') — check if TG_BOT_TOKEN and TG_CHAT_ID were swapped or truncated.", file=sys.stderr)
+            return 1
 
-        # Message 1: Clean ready-to-forward channel brief (no wrapper noise!)
-        tg_api_call(token, "sendMessage", {
-            "chat_id": chat_id,
-            "text": tg_html,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": "true",
-        })
-        # Message 2: Copy-ready X drafts for manual review
-        x_msg = (
-            "<b>[Mode B · X 草稿审阅]</b>\n\n"
-            "<b>中文主贴（无外链）：</b>\n" + html.escape(x["zh_main"]) + "\n\n"
-            "<b>中文评论区 #1：</b>\n" + html.escape(x["zh_reply"]) + "\n\n"
-            "<b>English Main (No Link)：</b>\n" + html.escape(x["en_main"]) + "\n\n"
-            "<b>English Reply #1：</b>\n" + html.escape(x["en_reply"])
-        )
-        tg_api_call(token, "sendMessage", {
-            "chat_id": chat_id,
-            "text": x_msg,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": "true",
-        })
+        try:
+            # Message 1: Clean ready-to-forward channel brief (no wrapper noise!)
+            tg_api_call(token, "sendMessage", {
+                "chat_id": chat_id,
+                "text": tg_html,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            })
+            # Message 2: Copy-ready X drafts for manual review
+            x_msg = (
+                "<b>[Mode B · X 草稿审阅]</b>\n\n"
+                "<b>中文主贴（无外链）：</b>\n" + html.escape(x["zh_main"]) + "\n\n"
+                "<b>中文评论区 #1：</b>\n" + html.escape(x["zh_reply"]) + "\n\n"
+                "<b>English Main (No Link)：</b>\n" + html.escape(x["en_main"]) + "\n\n"
+                "<b>English Reply #1：</b>\n" + html.escape(x["en_reply"])
+            )
+            tg_api_call(token, "sendMessage", {
+                "chat_id": chat_id,
+                "text": x_msg,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            })
+        except TelegramApiError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
         print("[OK] Sent 2 Mode B draft messages to TG_CHAT_ID.")
     else:
         print("\n--- Preview (dry-run; pass --send-tg to push privately) ---")
