@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /ib-site/
+Disallow: /ops/
+
+Sitemap: https://macro-public-data.gh0574.workers.dev/sitemap.xml

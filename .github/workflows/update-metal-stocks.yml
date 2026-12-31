@@ -1,0 +1,68 @@
+name: Daily Macro Data Update & Mode B Brief
+
+on:
+  schedule:
+    # Run weekdays at 22:30 UTC (after COMEX & US ETF daily settlement)
+    - cron: '30 22 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-and-brief:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Python dependencies
+        run: pip install -r scripts/requirements.txt
+
+      - name: Fetch U.S. Treasury yield curve data
+        run: python scripts/update_treasury_yields.py
+
+      - name: Fetch global precious metals stocks & regional premiums
+        run: python scripts/update_metal_stocks.py
+
+      - name: Build clean Site A staging folder
+        run: python scripts/build_site_a.py
+
+      - name: Run automated quality & compliance gate
+        run: node scripts/verify_all.mjs
+
+      - name: Commit updated data files
+        run: |
+          if [ -n "$(git status --porcelain data/treasury-yields.json data/treasury-yields.js data/metal-stocks.json data/metal-stocks.js)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/treasury-yields.json data/treasury-yields.js data/metal-stocks.json data/metal-stocks.js
+            git commit -m "chore(data): update treasury yields, metal stocks and premiums"
+            git push
+          else
+            echo "No data changes detected."
+          fi
+
+      - name: Optional deploy Site A to Cloudflare Workers Static Assets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        if: ${{ env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: npx --yes wrangler deploy --assets=dist-site-a --name=macro-public-data --compatibility-date=2025-12-01
+
+      - name: Send Mode B private daily brief drafts to Telegram
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        if: ${{ env.TG_BOT_TOKEN != '' && env.TG_CHAT_ID != '' }}
+        run: python scripts/gen_daily_brief.py --send-tg
