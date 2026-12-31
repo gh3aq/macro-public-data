@@ -106,6 +106,12 @@ def fmt_sgn(v: float | None, dec: int = 1, unit: str = "") -> str:
     return f"{v:+.{dec}f}{unit}"
 
 
+def fmt_num(v: float | None, dec: int = 1, unit: str = "") -> str:
+    if v is None:
+        return "—"
+    return f"{v:,.{dec}f}{unit}"
+
+
 def build_context() -> dict[str, Any]:
     tr = load_json(DATA_DIR / "treasury-yields.json")
     ms = load_json(DATA_DIR / "metal-stocks.json")
@@ -283,9 +289,9 @@ def build_x_drafts(ctx: dict[str, Any], highlights: list[tuple[float, str, str]]
     zh_main = (
         f"今日宏观与贵金属盘前快照（{ctx['today']}）· 焦点：{hl_zh}\n"
         f"{fed_zh}"
-        f"• 美债 10Y：{ctx['y10']:.2f}%（10Y−2Y {fmt_sgn(ctx['sp102'], 1, 'bp')}）\n"
+        f"• 美债 10Y：{fmt_num(ctx['y10'], 2, '%')}（10Y−2Y {fmt_sgn(ctx['sp102'], 1, 'bp')}）\n"
         f"• 白银溢价：上海 {fmt_sgn(ctx['cn_ag_pct'], 2, '%')} ｜ 印度 {fmt_sgn(ctx['in_ag_pct'], 2, '%')}\n"
-        f"• 仓单：SHFE 白银 {ctx['sh_s_t']:,.1f}t（{fmt_sgn(ctx['sh_s_chg_t'], 1, 't')}）｜ GLD {ctx['gld_t']:,.1f}t\n"
+        f"• 仓单：SHFE 白银 {fmt_num(ctx['sh_s_t'], 1, 't')}（{fmt_sgn(ctx['sh_s_chg_t'], 1, 't')}）｜ GLD {fmt_num(ctx['gld_t'], 1, 't')}\n"
         f"公开数据整理，非投资建议。"
     )
     zh_reply = f"完整四地溢价、ETF 曲线与美元流动性看板：{SITE_A_URL}\n免费 1% 风险仓位计算器（TG 小程序）：{MINIAPP_URL}"
@@ -293,9 +299,9 @@ def build_x_drafts(ctx: dict[str, Any], highlights: list[tuple[float, str, str]]
     en_main = (
         f"Pre-NY Macro & Metals Brief ({ctx['today']}) · {hl_en}\n"
         f"{fed_en}"
-        f"• US 10Y: {ctx['y10']:.2f}% (10Y−2Y {fmt_sgn(ctx['sp102'], 1, 'bp')})\n"
+        f"• US 10Y: {fmt_num(ctx['y10'], 2, '%')} (10Y−2Y {fmt_sgn(ctx['sp102'], 1, 'bp')})\n"
         f"• Silver premiums: China {fmt_sgn(ctx['cn_ag_pct'], 2, '%')} | India {fmt_sgn(ctx['in_ag_pct'], 2, '%')}\n"
-        f"• Stocks: SHFE Ag {ctx['sh_s_t']:,.1f}t ({fmt_sgn(ctx['sh_s_chg_t'], 1, 't')}) | GLD {ctx['gld_t']:,.1f}t\n"
+        f"• Stocks: SHFE Ag {fmt_num(ctx['sh_s_t'], 1, 't')} ({fmt_sgn(ctx['sh_s_chg_t'], 1, 't')}) | GLD {fmt_num(ctx['gld_t'], 1, 't')}\n"
         f"Public data notes only, not financial advice."
     )
     en_reply = f"Full regional premiums, ETF curves & NY Fed ledger: {SITE_A_URL}\nFree XAUUSD 1% risk calculator (TG Mini App): {MINIAPP_URL}"

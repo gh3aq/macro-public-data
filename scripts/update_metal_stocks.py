@@ -577,9 +577,13 @@ def _fetch_shfe_active_prices() -> dict[str, Any] | None:
 
 def _fetch_ibja_india_prices() -> dict[str, Any] | None:
     """Parse India IBJA 999 purity Gold (INR/10g) and Silver (INR/1kg) benchmark rates."""
-    r = requests.get("https://ibjarates.com/", headers=HEADERS, timeout=15)
-    r.raise_for_status()
-    page = r.text
+    try:
+        r = requests.get("https://ibjarates.com/", headers=HEADERS, timeout=15)
+        r.raise_for_status()
+        page = r.text
+    except Exception as exc:
+        print(f"[WARN] IBJA India failed: {exc}", file=sys.stderr)
+        return None
     # Extract clean row text lines matching: DD/MM/YYYY g999 g995 g916 g750 g585 s999 [plat999]
     row_re = re.compile(
         r"(\d{2}/\d{2}/\d{4})\s+([\d,]+(?:\.\d+)?)\s+([\d,]+(?:\.\d+)?)\s+"
@@ -666,24 +670,31 @@ def fetch_market_premiums(existing_premiums: dict[str, Any] | None) -> dict[str,
         in_g_usd = ((ind["gold_inr_10g"] / 10.0) * TONNES_PER_MOZ) / usd_inr if (ind and ind.get("gold_inr_10g")) else None
         in_s_usd = ((ind["silver_inr_1kg"] / 1000.0) * TONNES_PER_MOZ) / usd_inr if (ind and ind.get("silver_inr_1kg")) else None
 
+        def keep_or_new(new_entry: dict[str, Any], reg_k: str, met_k: str) -> dict[str, Any]:
+            if new_entry.get("usd_oz") is None:
+                cached = ((prev.get("regions") or {}).get(reg_k) or {}).get(met_k)
+                if cached and cached.get("usd_oz") is not None:
+                    return cached
+            return new_entry
+
         regions = {
             "ny": {
                 "label_zh": "纽约 NY",
                 "label_en": "New York (COMEX)",
-                "gold": _build_premium_entry(
+                "gold": keep_or_new(_build_premium_entry(
                     ny_g["price"] if ny_g else None,
                     spot["gold"],
                     f"${ny_g['price']:,.2f}/oz" if ny_g else "—",
                     "COMEX GC=F",
                     ny_g["date"] if ny_g else today_str,
-                ),
-                "silver": _build_premium_entry(
+                ), "ny", "gold"),
+                "silver": keep_or_new(_build_premium_entry(
                     ny_s["price"] if ny_s else None,
                     spot["silver"],
                     f"${ny_s['price']:,.2f}/oz" if ny_s else "—",
                     "COMEX SI=F",
                     ny_s["date"] if ny_s else today_str,
-                ),
+                ), "ny", "silver"),
             },
             "london": {
                 "label_zh": "伦敦 London",
@@ -694,38 +705,38 @@ def fetch_market_premiums(existing_premiums: dict[str, Any] | None) -> dict[str,
             "china": {
                 "label_zh": "中国上海 SHFE",
                 "label_en": "China (SHFE)",
-                "gold": _build_premium_entry(
+                "gold": keep_or_new(_build_premium_entry(
                     cn_g_usd,
                     spot["gold"],
                     f"¥{cn['gold']['price_cny']:,.2f}/g" if cn else "—",
                     f"SHFE {cn['gold']['contract']}" if cn else "SHFE au_f",
                     cn["date"] if cn else None,
-                ),
-                "silver": _build_premium_entry(
+                ), "china", "gold"),
+                "silver": keep_or_new(_build_premium_entry(
                     cn_s_usd,
                     spot["silver"],
                     f"¥{cn['silver']['price_cny']:,.0f}/kg" if cn else "—",
                     f"SHFE {cn['silver']['contract']}" if cn else "SHFE ag_f",
                     cn["date"] if cn else None,
-                ),
+                ), "china", "silver"),
             },
             "india": {
                 "label_zh": "印度 India",
                 "label_en": "India (IBJA 999)",
-                "gold": _build_premium_entry(
+                "gold": keep_or_new(_build_premium_entry(
                     in_g_usd,
                     spot["gold"],
                     f"₹{ind['gold_inr_10g']:,.0f}/10g" if (ind and ind.get("gold_inr_10g")) else "—",
                     f"IBJA 999 ({ind['session']})" if ind else "IBJA 999",
                     ind["date"] if ind else None,
-                ),
-                "silver": _build_premium_entry(
+                ), "india", "gold"),
+                "silver": keep_or_new(_build_premium_entry(
                     in_s_usd,
                     spot["silver"],
                     f"₹{ind['silver_inr_1kg']:,.0f}/kg" if (ind and ind.get("silver_inr_1kg")) else "—",
                     f"IBJA 999 ({ind['session']})" if ind else "IBJA 999",
                     ind["date"] if ind else None,
-                ),
+                ), "india", "silver"),
             },
         }
 

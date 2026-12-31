@@ -114,6 +114,9 @@ def main() -> int:
 
     rows = [by_date[d] for d in sorted(by_date.keys())]
     if not rows:
+        if JSON_OUT.exists():
+            print("[WARN] No new Treasury rows fetched; keeping cached data.", file=sys.stderr)
+            return 0
         print("ERROR: No U.S. Treasury yield rows fetched.", file=sys.stderr)
         return 1
 
